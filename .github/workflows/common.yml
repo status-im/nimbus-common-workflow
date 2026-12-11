@@ -156,26 +156,141 @@ jobs:
         with:
           submodules: true
 
-      - name: Setup Nim
-        uses: iftech/action-install-nim@v0.4
-        env:
-          cache_nonce: ${{ join(matrix.target.builder, '-') }}
-        with:
-          os: ${{ matrix.target.os }}
-          cpu: ${{ matrix.target.cpu }}
-          nim_ref: ${{ matrix.branch }}
-          nimble_ref: ${{ inputs.nimble-version }}
-          windows_toolchain: llvm-mingw
-          llvm_mingw_version: ${{ env.LLVM_MINGW_VERSION }}
-          shell: bash
-
-      # Preserve the compiler flags used for 32-bit package builds.
-      - name: Disable ADX for Linux i386 builds
+      - name: Install build dependencies (Linux i386)
         if: runner.os == 'Linux' && matrix.target.cpu == 'i386'
         run: |
-          for compiler in gcc g++; do
-            sed -i 's/ -m32 / -m32 -mno-adx /' "external/bin/$compiler"
-          done
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND='noninteractive' apt-get install \
+            --no-install-recommends -yq gcc-multilib g++-multilib libssl-dev:i386
+          mkdir -p external/bin
+          cat << EOF > external/bin/gcc
+          #!/bin/bash
+          exec $(which gcc) -m32 -mno-adx "\$@"
+          EOF
+          cat << EOF > external/bin/g++
+          #!/bin/bash
+          exec $(which g++) -m32 -mno-adx "\$@"
+          EOF
+          chmod 755 external/bin/gcc external/bin/g++
+          echo '${{ github.workspace }}/external/bin' >> $GITHUB_PATH
+
+
+
+      - name: Restore llvm-mingw (Windows) from cache
+        if: runner.os == 'Windows'
+        id: windows-mingw-cache
+        uses: actions/cache@v6
+        with:
+          path: external/mingw-${{ matrix.target.cpu }}
+          key: 'llvm-mingw-${{ env.LLVM_MINGW_VERSION }}-${{ matrix.target.cpu }}'
+
+      - name: Install llvm-mingw dependency (Windows)
+        if: >
+          steps.windows-mingw-cache.outputs.cache-hit != 'true' &&
+          runner.os == 'Windows'
+        run: |
+          mkdir -p external
+          MINGW_BASE="https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION"
+          if [[ '${{ matrix.target.cpu }}' == 'amd64' ]]; then
+            MINGW_URL="$MINGW_BASE/llvm-mingw-$LLVM_MINGW_VERSION-ucrt-x86_64.zip"
+          else
+            MINGW_URL="$MINGW_BASE/llvm-mingw-$LLVM_MINGW_VERSION-ucrt-i686.zip"
+          fi
+          curl -L "$MINGW_URL" -o "external/mingw-${{ matrix.target.cpu }}.zip"
+          7z x -y "external/mingw-${{ matrix.target.cpu }}.zip" -oexternal/mingw-${{ matrix.target.cpu }}/
+          mv external/mingw-${{ matrix.target.cpu }}/**/* ./external/mingw-${{ matrix.target.cpu }}
+
+      - name: Restore Nim DLLs dependencies (Windows) from cache
+        if: runner.os == 'Windows'
+        id: windows-dlls-cache
+        uses: actions/cache@v6
+        with:
+          path: external/dlls-${{ matrix.target.cpu }}
+          key: 'dlls-${{ matrix.target.cpu }}'
+
+      - name: Install DLLs dependencies (Windows)
+        if: >
+          runner.os == 'Windows' &&
+          steps.windows-dlls-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p external
+          curl -L "https://nim-lang.org/download/windeps.zip" -o external/windeps.zip
+          7z x -y external/windeps.zip -oexternal/dlls-${{ matrix.target.cpu }}
+
+      - name: Path to cached dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          echo "${{ github.workspace }}/external/mingw-${{ matrix.target.cpu }}/bin" >> $GITHUB_PATH
+          echo "${{ github.workspace }}/external/dlls-${{ matrix.target.cpu }}" >> $GITHUB_PATH
+
+
+
+      - name: Get Nim commit hash
+        id: nim-hash
+        uses: actions/github-script@v9
+        env:
+          BRANCH: ${{ matrix.branch }}
+        with:
+          script: |
+            const branch = process.env.BRANCH;
+            let sha;
+            if (branch.startsWith("./")) {
+              // Commit pinned by the (possibly nested) submodule at that path
+              const path = require("path");
+              const res = await exec.getExecOutput("git", [
+                "-C", path.dirname(branch),
+                "rev-parse", `HEAD:./${path.basename(branch)}`,
+              ]);
+              sha = res.stdout.trim();
+            } else {
+              const res = await github.rest.repos.getCommit({
+                owner: "nim-lang",
+                repo: "Nim",
+                ref: branch,
+              });
+              sha = res.data.sha;
+            }
+            core.setOutput("nim_commit_hash", sha);
+            core.exportVariable("NIM_COMMIT_HASH", sha);
+
+      - name: Restore Nim build from cache
+        id: nim-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: &nim-cache-paths |
+            nim/bin
+            nim/compiler
+            nim/config
+            nim/dist
+            nim/doc
+            nim/lib
+            nim/nim.nimble
+            nim/tools
+          key: nim-v4-${{ matrix.branch }}-${{ steps.nim-hash.outputs.nim_commit_hash }}-${{ matrix.target.os }}-${{ matrix.target.cpu }}-${{ join(matrix.target.builder, '-') }}-${{ inputs.nimble-version }}
+
+      - name: Build Nim and Nimble
+        if: steps.nim-cache.outputs.cache-hit != 'true'
+        env:
+          MAKE: make -j4
+          ARCH_OVERRIDE: ${{ matrix.target.platform }}
+          NIM_COMMIT: ${{ steps.nim-hash.outputs.nim_commit_hash }}
+          QUICK_AND_DIRTY_COMPILER: 1
+          QUICK_AND_DIRTY_NIMBLE: 1
+          CC: gcc
+        run: |
+          curl -O -L -s -S https://raw.githubusercontent.com/status-im/nimbus-build-system/master/scripts/build_nim.sh
+          bash build_nim.sh nim csources dist/nimble NimBinaries
+
+      - name: Save Nim build to cache
+        if: steps.nim-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *nim-cache-paths
+          key: ${{ steps.nim-cache.outputs.cache-primary-key }}
+
+      - name: Add Nim bin to GITHUB_PATH
+        run: echo '${{ github.workspace }}/nim/bin' >> $GITHUB_PATH
 
       - name: Add .nimble/bin path to GITHUB_PATH
         if: ${{ inputs.nimble-bin-path }}
