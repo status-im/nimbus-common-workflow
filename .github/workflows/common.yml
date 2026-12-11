@@ -158,6 +158,8 @@ jobs:
 
       - name: Setup Nim
         uses: iftech/action-install-nim@v0.4
+        env:
+          cache_nonce: ${{ join(matrix.target.builder, '-') }}
         with:
           os: ${{ matrix.target.os }}
           cpu: ${{ matrix.target.cpu }}
