@@ -399,7 +399,7 @@ jobs:
   docs:
     uses: status-im/nimbus-common-workflow/.github/workflows/docs.yml@main
     with:
-      nim-version: "0.5.2"
+      nim-version: "2.4.2"
 ```
 
 This can be handy if you run Nim code during documentation build
