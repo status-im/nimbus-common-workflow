@@ -10,8 +10,9 @@ jobs:
   build:
     uses: ./.github/workflows/common.yml
     with:
+      ic: '["off", "on"]'
       test-command: |
-        nim c -r -d:release tests/tests
+        nim c $NIMFLAGS -r -d:release tests/tests
         
         echo ""
         echo "Test if env vars readable by caller"

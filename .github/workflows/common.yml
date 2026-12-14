@@ -23,6 +23,11 @@ on:
         default: '["", "version-*", "devel"]'
         required: false
         type: string
+      ic:
+        description: 'List of incremental compilation modes to test ("off", "on"). "on" runs test-command with NIMFLAGS=--ic:on, and only for Nim >= 2.4'
+        default: '["off"]'
+        required: false
+        type: string
       nimble-version:
         description: 'NIMBLE_COMMIT to use when compiling nimble, defaults to the one shipped with nim'
         default: 'a399f502dec7ffcd905c1cf54b13274ad990bada' # v0.24.1
@@ -54,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       targets: ${{ steps.targets.outputs.targets }}
-      nim-versions: ${{ steps.nim-versions.outputs.nim-versions }}
+      nims: ${{ steps.nims.outputs.nims }}
     defaults:
       run:
         shell: bash
@@ -127,6 +132,26 @@ jobs:
           echo "Nim versions: $nim_versions"
           echo "nim-versions=$nim_versions" >> "$GITHUB_OUTPUT"
 
+      - name: Expand IC modes
+        id: nims
+        env:
+          NIM_VERSIONS: ${{ steps.nim-versions.outputs.nim-versions }}
+          IC: ${{ inputs.ic }}
+        run: |
+          nims=$(jq -c --argjson ic "$IC" '
+            # Refs without a version number (devel, commits) are assumed to support IC
+            def supports_ic:
+              (capture("^(v|version-)?(?<major>[0-9]+)[.-](?<minor>[0-9]+)") // null) as $v
+              | $v == null or [($v.major, $v.minor) | tonumber] >= [2, 4];
+            ($ic - ["off", "on"]) as $unknown
+            | if $unknown != [] then error("Unknown IC modes: \($unknown)") else . end
+            | [.[] as $ref | ($ic | unique[]) as $mode
+               | select($mode == "off" or ($ref | supports_ic))
+               | {ref: $ref, ic: ($mode == "on")}]
+            | if length == 0 then error("No Nim versions to test") else . end' <<< "$NIM_VERSIONS")
+          echo "Nim versions and IC modes: $nims"
+          echo "nims=$nims" >> "$GITHUB_OUTPUT"
+
   build:
     needs: nim-versions
     env:
@@ -136,14 +161,15 @@ jobs:
       fail-fast: false
       matrix:
         target: ${{ fromJson(needs.nim-versions.outputs.targets) }}
-        branch: ${{ fromJson(needs.nim-versions.outputs.nim-versions) }}
+        nim: ${{ fromJson(needs.nim-versions.outputs.nims) }}
     defaults:
       run:
         shell: bash
 
-    name: '${{ matrix.target.os }}-${{ matrix.target.cpu }} (Nim ${{ matrix.branch }})'
+    name: "${{ matrix.target.os }}-${{ matrix.target.cpu }} (Nim ${{ matrix.nim.ref }}${{ matrix.nim.ic && ', IC' || '' }})"
     runs-on: ${{ matrix.target.builder }}
-    continue-on-error: ${{ matrix.branch == 'devel' }}
+    # TODO: make IC failures fatal once IC is reliable
+    continue-on-error: ${{ matrix.nim.ref == 'devel' || matrix.nim.ic }}
 
 
     steps:
@@ -163,7 +189,7 @@ jobs:
         with:
           os: ${{ matrix.target.os }}
           cpu: ${{ matrix.target.cpu }}
-          nim_ref: ${{ matrix.branch }}
+          nim_ref: ${{ matrix.nim.ref }}
           nimble_ref: ${{ inputs.nimble-version }}
           windows_toolchain: llvm-mingw
           llvm_mingw_version: ${{ env.LLVM_MINGW_VERSION }}
@@ -195,7 +221,7 @@ jobs:
           PLATFORM: ${{ matrix.target.platform }}
           MATRIX_OS: ${{ matrix.target.os }}
           CPU: ${{ matrix.target.cpu }}
-          NIM_VERSION: ${{ matrix.branch }}
+          NIM_VERSION: ${{ matrix.nim.ref }}
           EXTERNAL_SERVICE_TOKEN: ${{ secrets.EXTERNAL_SERVICE_TOKEN }}
         run: |
           nim --version
@@ -203,6 +229,7 @@ jobs:
           gcc --version
           clang --version
           ${{ inputs.install-command }}
+          ${{ matrix.nim.ic && 'export NIMFLAGS=--ic:on' || '' }}
           ${{ inputs.test-command }}
 
   summary:
