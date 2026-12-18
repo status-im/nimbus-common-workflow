@@ -23,9 +23,9 @@ on:
         default: '["", "version-*", "devel"]'
         required: false
         type: string
-      ic:
-        description: 'List of incremental compilation modes to test ("off", "on"). "on" runs test-command with NIMFLAGS=--ic:on, and only for Nim >= 2.4'
-        default: '["off"]'
+      ic-nim-versions:
+        description: 'List of Nim versions (refs) to additionally test with incremental compilation, i.e. test-command run with NIMFLAGS=--ic:on. Use [] to disable'
+        default: '["devel"]'
         required: false
         type: string
       nimble-version:
@@ -132,22 +132,14 @@ jobs:
           echo "Nim versions: $nim_versions"
           echo "nim-versions=$nim_versions" >> "$GITHUB_OUTPUT"
 
-      - name: Expand IC modes
+      - name: Add IC Nim versions
         id: nims
         env:
           NIM_VERSIONS: ${{ steps.nim-versions.outputs.nim-versions }}
-          IC: ${{ inputs.ic }}
+          IC_NIM_VERSIONS: ${{ inputs.ic-nim-versions || '[]' }}
         run: |
-          nims=$(jq -c --argjson ic "$IC" '
-            # Refs without a version number (devel, commits) are assumed to support IC
-            def supports_ic:
-              (capture("^(v|version-)?(?<major>[0-9]+)[.-](?<minor>[0-9]+)") // null) as $v
-              | $v == null or [($v.major, $v.minor) | tonumber] >= [2, 4];
-            ($ic - ["off", "on"]) as $unknown
-            | if $unknown != [] then error("Unknown IC modes: \($unknown)") else . end
-            | [.[] as $ref | ($ic | unique[]) as $mode
-               | select($mode == "off" or ($ref | supports_ic))
-               | {ref: $ref, ic: ($mode == "on")}]
+          nims=$(jq -c --argjson ic "$IC_NIM_VERSIONS" '
+            [.[] | {ref: ., ic: false}] + [$ic | unique[] | {ref: ., ic: true}]
             | if length == 0 then error("No Nim versions to test") else . end' <<< "$NIM_VERSIONS")
           echo "Nim versions and IC modes: $nims"
           echo "nims=$nims" >> "$GITHUB_OUTPUT"
@@ -168,8 +160,7 @@ jobs:
 
     name: "${{ matrix.target.os }}-${{ matrix.target.cpu }} (Nim ${{ matrix.nim.ref }}${{ matrix.nim.ic && ', IC' || '' }})"
     runs-on: ${{ matrix.target.builder }}
-    # TODO: make IC failures fatal once IC is reliable
-    continue-on-error: ${{ matrix.nim.ref == 'devel' || matrix.nim.ic }}
+    continue-on-error: ${{ matrix.nim.ref == 'devel' }}
 
 
     steps:

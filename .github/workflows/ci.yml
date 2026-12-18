@@ -10,7 +10,6 @@ jobs:
   build:
     uses: ./.github/workflows/common.yml
     with:
-      ic: '["off", "on"]'
       test-command: |
         nim c $NIMFLAGS -r -d:release tests/tests
         
